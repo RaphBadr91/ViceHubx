@@ -948,9 +948,10 @@ function ai_save_article(array $data, string $status = 'draft', ?int $authorId =
 
     // Visuel : si un IMAGE SOURCE est fourni (veille concurrents), on le garde (crédité) et
     // on NE génère PAS d'illustration. Sinon illustration IA sur-mesure (Higgsfield) si activée.
-    if (!empty($data['source_image'])) {
-        $data['image'] = (string) $data['source_image'];
-    } elseif (ai_img_enabled() && !empty($data['image_prompt'])) {
+    // On ne reprend PLUS l'image d'un site concurrent (droits d'auteur + signal de contenu
+    // recopié pour Google) : visuel maison (scène) ou illustration IA si activée.
+    unset($data['source_image']);
+    if (ai_img_enabled() && !empty($data['image_prompt'])) {
         $gen = ai_generate_image((string) $data['image_prompt'], $slug);
         if ($gen) { $data['image'] = $gen; }
     }
@@ -1112,7 +1113,8 @@ function ai_drain_queue(int $budgetSeconds = 0): int
             $bLang   = in_array(($item['l'] ?? 'fr'), ['fr', 'en'], true) ? $item['l'] : 'fr';
             $art = ai_generate_article((string) ($item['t'] ?? ''), ai_resolve_tone($toneSel, $done), $bLang);
             if (!empty($item['img'])) { $art['source_image'] = (string) $item['img']; }   // visuel de la source (crédité)
-            if (!empty($item['src'])) { $art['source_credit'] = (string) $item['src']; }
+            // (plus de crédit « Source : … » sur l'image : on n'utilise plus l'image du concurrent ;
+            //  la source reste citée dans la section « Sources » de l'article)
             ai_save_article($art, $bStatus, $authorId);
             $done++;
         } catch (Throwable $e) {

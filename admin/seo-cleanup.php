@@ -16,6 +16,10 @@ $ADMIN_TITLE = 'ViceHub X — Nettoyage SEO';
 require __DIR__ . '/../includes/admin_header.php';
 @set_time_limit(300);
 prune_ensure_tables();
+if (is_file(ROOT_PATH . '/includes/ai.php')) { require_once ROOT_PATH . '/includes/ai.php'; } // visuels maison (ai_pick_image)
+$coreMin  = max(1, min(500, (int) ($_REQUEST['core_min'] ?? 10)));
+$coreKeep = preg_split('/[\s,]+/', (string) ($_POST['core_keep'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+$coreKeep = array_map(static fn($k) => basename((string) (parse_url($k, PHP_URL_PATH) ?: $k)), $coreKeep);
 
 $thresholds = ['0.6' => 'Prudent (doublons évidents)', '0.5' => 'Recommandé', '0.45' => 'Large (plus de fusions)'];
 $th = (string) ($_REQUEST['th'] ?? '0.5');
@@ -53,6 +57,15 @@ if ($act === 'apply') {
         $flash = ['err', 'Erreur, rien n\'a été modifié : ' . $e->getMessage()];
     }
 }
+if ($act === 'core') {
+    try {
+        $res = prune_core_apply(prune_core_plan($coreMin, $coreKeep), !empty($_POST['core_pause']), !empty($_POST['core_images']));
+        $flash = ['ok', "✅ Mode noyau appliqué : {$res['kept']} articles gardés dans l'index, {$res['dropped']} retirés de l'index, {$res['images']} images de concurrents remplacées"
+            . (!empty($_POST['core_pause']) ? ', production automatique en pause' : '') . ". Lot n° {$res['batch']} (annulable ci-dessous). Renvoie maintenant le sitemap dans la Search Console."];
+    } catch (Throwable $e) {
+        $flash = ['err', 'Erreur, rien n\'a été modifié : ' . $e->getMessage()];
+    }
+}
 if ($act === 'undo') {
     $batch = preg_replace('/[^0-9]/', '', (string) ($_POST['batch'] ?? ''));
     try {
@@ -65,6 +78,7 @@ if ($act === 'undo') {
 }
 
 $plan = prune_plan((float) $th, $thin);
+$core = prune_core_plan($coreMin, $coreKeep);
 $totMerge = array_sum(array_column($plan['langs'], 'merge'));
 $totThin  = array_sum(array_column($plan['langs'], 'thin'));
 $totArts  = array_sum(array_column($plan['langs'], 'total'));
@@ -83,6 +97,46 @@ $artUrl = static fn(string $slug): string => url('pages/article.php?slug=' . raw
     Cet outil garde <strong>un seul article par sujet</strong> (le plus vu sur Google, sinon le plus complet) et redirige les doublons vers lui en 301 :
     leurs visiteurs et leurs liens sont transférés à l'article principal. Les pages trop courtes jamais vues sur Google sont retirées de l'index.
     <strong>Rien n'est supprimé</strong> : les doublons passent en brouillon, et tout est <strong>annulable en un clic</strong>.
+</div>
+
+<!-- 0. MODE NOYAU -->
+<div class="glass" style="padding:1.1rem 1.2rem;border-radius:14px;margin:1rem 0;border:1px solid rgba(255,46,136,.35)">
+    <h2 style="margin-top:0;font-size:1.05rem">⭐ Mode noyau : ne garder que les pages qui ont fait leurs preuves</h2>
+    <p class="muted" style="margin:.2rem 0 .8rem;font-size:.9rem;line-height:1.55">
+        Google a classé le site comme du <strong>contenu produit en masse</strong> et le retire de son index. Pour qu'il le reprenne, on ne lui montre plus
+        que le <strong>meilleur</strong> : les articles qui ont déjà eu des impressions sur Google (selon l'export importé à l'étape 1) et ceux que tu ajoutes à la main.
+        Tous les autres sont <strong>retirés de l'index et du sitemap</strong> (ils restent lisibles par les visiteurs). Les pages piliers, la boutique et les guides ne sont pas concernés.
+        <strong>Annulable en un clic.</strong>
+    </p>
+    <?php if ((int) $core['gsc'] === 0): ?>
+        <div class="alert alert--err" style="margin:.4rem 0 .8rem">Importe d'abord l'export Performance de la Search Console (étape 1, période 3 derniers mois) : sans lui, tous les articles seraient retirés.</div>
+    <?php endif; ?>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.7rem;margin-bottom:.9rem">
+        <div class="glass" style="padding:.8rem;border-radius:10px"><div class="muted" style="font-size:.8rem">Gardés dans l'index</div><strong style="font-size:1.4rem;color:#39ffaa"><?= count($core['keep']) ?></strong></div>
+        <div class="glass" style="padding:.8rem;border-radius:10px"><div class="muted" style="font-size:.8rem">Retirés de l'index</div><strong style="font-size:1.4rem;color:#ff2e88"><?= count($core['drop']) ?></strong></div>
+        <div class="glass" style="padding:.8rem;border-radius:10px"><div class="muted" style="font-size:.8rem">Images de concurrents</div><strong style="font-size:1.4rem;color:#ffb020"><?= count($core['images']) ?></strong></div>
+        <div class="glass" style="padding:.8rem;border-radius:10px"><div class="muted" style="font-size:.8rem">Déjà hors index</div><strong style="font-size:1.4rem"><?= (int) $core['already'] ?></strong></div>
+    </div>
+    <form method="post" style="display:grid;gap:.7rem" onsubmit="return confirm('Garder <?= count($core['keep']) ?> articles et retirer <?= count($core['drop']) ?> articles de l\'index ? (annulable)');">
+        <?= csrf_field() ?><input type="hidden" name="action" value="core">
+        <input type="hidden" name="th" value="<?= e($th) ?>"><input type="hidden" name="thin" value="<?= (int) $thin ?>">
+        <label style="display:grid;gap:.25rem;max-width:320px">Garder les articles avec au moins (impressions Google)
+            <input type="number" name="core_min" value="<?= (int) $coreMin ?>" min="1" max="500" onchange="location.search='core_min='+this.value"></label>
+        <label style="display:grid;gap:.25rem">Articles à garder en plus (adresses ou slugs, un par ligne, optionnel)
+            <textarea name="core_keep" rows="3" placeholder="https://vicehubx.com/article/mon-meilleur-article"><?= e(implode("\n", $coreKeep)) ?></textarea></label>
+        <label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="core_images" value="1" checked> Remplacer les images reprises des sites concurrents par nos visuels</label>
+        <label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="core_pause" value="1" checked> Mettre en pause toute la production automatique (veille, articles IA, traductions, messages auto du forum)</label>
+        <div><button class="btn btn--primary" type="submit"<?= (int) $core['gsc'] === 0 ? ' disabled' : '' ?>>⭐ Appliquer le mode noyau</button></div>
+    </form>
+    <?php if ($core['keep']): ?>
+        <details style="margin-top:.9rem"><summary class="muted" style="cursor:pointer">Voir les articles gardés (<?= count($core['keep']) ?>)</summary>
+            <div style="margin-top:.5rem;font-size:.85rem;overflow-wrap:anywhere">
+            <?php foreach (array_slice($core['keep'], 0, 300) as $a): ?>
+                <div class="muted"><?= strtoupper(e((string) $a['lang'])) ?> · <a href="<?= e($artUrl((string) $a['slug'])) ?>" target="_blank"><?= e((string) $a['title']) ?></a> · 👁 <?= (int) $a['impr'] ?><?= (int) $a['clicks'] > 0 ? ' · 🖱 ' . (int) $a['clicks'] : '' ?></div>
+            <?php endforeach; ?>
+            </div>
+        </details>
+    <?php endif; ?>
 </div>
 
 <!-- 1. Données Google (optionnel) -->

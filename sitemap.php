@@ -42,7 +42,6 @@ $urls = [
     ['pages/vehicles.php', 'monthly', '0.6'],
     ['pages/characters.php', 'monthly', '0.6'],
     ['pages/community.php', 'daily', '0.6'],
-    ['pages/forum.php', 'daily', '0.7'],
     ['pages/classement.php', 'weekly', '0.5'],
     ['pages/galerie.php', 'weekly', '0.6'],
     ['pages/evenements.php', 'weekly', '0.6'],
@@ -171,8 +170,6 @@ foreach ($prods as $p) {
 // Profils membres et sujets forum : contenu mince → volontairement EXCLUS du
 // sitemap pour concentrer le budget de crawl sur les articles et les piliers
 // (les profils passent aussi en noindex, cf. pages/profil.php).
-foreach ($fcats as $slug) {
-    echo '  <url><loc>' . e($abs('categorie/' . rawurlencode($slug))) . "</loc><changefreq>daily</changefreq><priority>0.5</priority></url>\n";
-}
+// Forum (catégories + sujets) : retiré du sitemap et de l'index (noindex), cf. Nettoyage SEO.
 
 echo '</urlset>' . "\n";

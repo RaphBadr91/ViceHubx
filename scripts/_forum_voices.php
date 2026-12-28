@@ -270,6 +270,11 @@ function fv_starters(): array
  */
 function fv_heartbeat(array $opts = []): string
 {
+    // Interrupteur global (coupé par le mode noyau du Nettoyage SEO) : des messages de forum
+    // générés automatiquement sont du contenu artificiel que Google pénalise.
+    if (empty($opts['force']) && get_setting('forum_auto', '1') !== '1') {
+        return '⏸️ Messages automatiques du forum en pause (Nettoyage SEO).';
+    }
     $pdo = db();
     try { $pdo->query('SELECT 1 FROM forum_bot_agents LIMIT 1'); }
     catch (Throwable $e) { return "Table forum_bot_agents absente. Lance gen-forum-users.php."; }

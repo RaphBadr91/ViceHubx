@@ -164,6 +164,13 @@ function prune_ensure_tables(): void
             created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_batch (batch)
         ) ENGINE=InnoDB");
+        db()->exec("CREATE TABLE IF NOT EXISTS prune_images (
+            batch      VARCHAR(20) NOT NULL,
+            article_id INT NOT NULL,
+            old_image  VARCHAR(500) DEFAULT NULL,
+            old_credit VARCHAR(160) DEFAULT NULL,
+            PRIMARY KEY (batch, article_id)
+        ) ENGINE=InnoDB");
         db()->exec("CREATE TABLE IF NOT EXISTS gsc_pages (
             slug        VARCHAR(220) PRIMARY KEY,
             clicks      INT NOT NULL DEFAULT 0,
@@ -323,15 +330,31 @@ function prune_undo(string $batch): int
             if ($r['action'] === 'merge') {
                 $pdo->prepare('DELETE FROM redirects WHERE from_slug = ?')->execute([$r['slug']]);
                 $pdo->prepare("UPDATE articles SET status = 'published' WHERE id = ? AND status = 'draft'")->execute([(int) $r['article_id']]);
+            } elseif ($r['action'] === 'img') {
+                $im = $pdo->prepare('SELECT old_image, old_credit FROM prune_images WHERE batch = ? AND article_id = ?');
+                $im->execute([$batch, (int) $r['article_id']]);
+                if ($old = $im->fetch(PDO::FETCH_ASSOC)) {
+                    $pdo->prepare('UPDATE articles SET image = ? WHERE id = ?')->execute([$old['old_image'], (int) $r['article_id']]);
+                    if (function_exists('ai_has_source_credit_col') && ai_has_source_credit_col()) {
+                        $pdo->prepare('UPDATE articles SET source_credit = ? WHERE id = ?')->execute([$old['old_credit'], (int) $r['article_id']]);
+                    }
+                }
             } else {
                 $pdo->prepare('DELETE FROM article_noindex WHERE article_id = ?')->execute([(int) $r['article_id']]);
             }
         }
         $pdo->prepare('DELETE FROM prune_log WHERE batch = ?')->execute([$batch]);
+        $pdo->prepare('DELETE FROM prune_images WHERE batch = ?')->execute([$batch]);
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
         throw $e;
+    }
+    // Réglages d'automatisation mis en pause par ce lot : on remet les valeurs d'avant.
+    $prev = json_decode((string) get_setting('prune_auto_prev_' . $batch, ''), true);
+    if (is_array($prev)) {
+        foreach ($prev as $k => $v) { set_setting((string) $k, (string) $v); }
+        set_setting('prune_auto_prev_' . $batch, '');
     }
     return count($rows);
 }
@@ -388,4 +411,99 @@ function prune_topic_taken(string $title, string $lang): array
     [$s2, $u2] = prune_closest_title($title, $lang, true);
     if ($s2 >= $max) { return [true, $s2, $u2, 'cross']; }
     return [false, max($s1, $s2), $s1 >= $s2 ? $u1 : $u2, ''];
+}
+
+
+/* ------------------------------------------------------------------ */
+/*  MODE NOYAU : ne garder dans l'index que les articles qui ont fait  */
+/*  leurs preuves sur Google, retirer tout le reste.                   */
+/* ------------------------------------------------------------------ */
+
+/** Image venue d'un site concurrent (veille) : à remplacer par un visuel maison. */
+function prune_is_foreign_image(string $img, string $credit = ''): bool
+{
+    if ($credit !== '') { return true; }
+    if ($img === '' || !preg_match('#^https?://#i', $img)) { return false; }  // chemin local = maison
+    $host = strtolower((string) parse_url($img, PHP_URL_HOST));
+    foreach (['vicehubx.com', 'cloudfront.net'] as $ok) {                   // notre site + notre CDN d'illustrations
+        if ($host === $ok || str_ends_with($host, '.' . $ok)) { return false; }
+    }
+    return true;
+}
+
+/**
+ * Plan du mode noyau (simulation, n'écrit rien).
+ * @param int   $minImpr  impressions Google minimum (sur les exports importés) pour garder un article
+ * @param array $keep     slugs à garder quoi qu'il arrive
+ */
+function prune_core_plan(int $minImpr = 10, array $keep = []): array
+{
+    prune_ensure_tables();
+    $keep  = array_fill_keys(array_filter(array_map(static fn($k) => strtolower(trim((string) $k)), $keep)), true);
+    $noidx = articles_noindex_ids();
+    $gsc   = [];
+    try {
+        foreach (db()->query('SELECT slug, impressions, clicks FROM gsc_pages')->fetchAll(PDO::FETCH_ASSOC) as $g) {
+            $gsc[strtolower($g['slug'])] = [(int) $g['impressions'], (int) $g['clicks']];
+        }
+    } catch (Throwable $e) { /* pas d'import */ }
+    $hasCredit = function_exists('ai_has_source_credit_col') && ai_has_source_credit_col();
+    $rows = db()->query("SELECT id, slug, title, lang, image" . ($hasCredit ? ', source_credit' : '') . "
+                         FROM articles WHERE status = 'published' ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
+    $plan = ['keep' => [], 'drop' => [], 'images' => [], 'gsc' => count($gsc), 'already' => 0];
+    foreach ($rows as $a) {
+        [$impr, $clk] = $gsc[strtolower((string) $a['slug'])] ?? [0, 0];
+        $a['impr'] = $impr; $a['clicks'] = $clk;
+        if (isset($noidx[(int) $a['id']])) { $plan['already']++; continue; }
+        if ($impr >= $minImpr || $clk > 0 || isset($keep[strtolower((string) $a['slug'])])) { $plan['keep'][] = $a; }
+        else { $plan['drop'][] = $a; }
+        if (prune_is_foreign_image((string) ($a['image'] ?? ''), (string) ($a['source_credit'] ?? ''))) { $plan['images'][] = $a; }
+    }
+    usort($plan['keep'], static fn($x, $y) => [$y['clicks'], $y['impr']] <=> [$x['clicks'], $x['impr']]);
+    return $plan;
+}
+
+/** Applique le mode noyau. Tout est journalisé et annulable (prune_undo). */
+function prune_core_apply(array $plan, bool $pauseAuto = true, bool $stripImages = true): array
+{
+    prune_ensure_tables();
+    $batch = date('YmdHis');
+    $pdo = db();
+    $log   = $pdo->prepare('INSERT INTO prune_log (batch, article_id, slug, action, prev_status, to_slug) VALUES (?, ?, ?, ?, ?, ?)');
+    $noidx = $pdo->prepare('INSERT IGNORE INTO article_noindex (article_id, reason) VALUES (?, ?)');
+    $hasCredit = function_exists('ai_has_source_credit_col') && ai_has_source_credit_col();
+    $saveImg = $pdo->prepare('INSERT IGNORE INTO prune_images (batch, article_id, old_image, old_credit) VALUES (?, ?, ?, ?)');
+    $setImg  = $pdo->prepare('UPDATE articles SET image = ?' . ($hasCredit ? ', source_credit = NULL' : '') . ' WHERE id = ?');
+    $scenes  = ['downtown.png', 'neon-night.png', 'beach.png', 'sunset.png', 'marina.png', 'city.png'];
+    $dropped = 0; $imgs = 0;
+    $pdo->beginTransaction();
+    try {
+        foreach ($plan['drop'] as $a) {
+            $noidx->execute([(int) $a['id'], 'core']);
+            $log->execute([$batch, (int) $a['id'], (string) $a['slug'], 'noindex', null, null]);
+            $dropped++;
+        }
+        if ($stripImages) {
+            foreach ($plan['images'] as $a) {
+                $saveImg->execute([$batch, (int) $a['id'], $a['image'] ?? null, $a['source_credit'] ?? null]);
+                $scene = function_exists('ai_pick_image') ? ai_pick_image('city', (string) $a['title']) : $scenes[(int) $a['id'] % count($scenes)];
+                $setImg->execute(['/public/assets/img/scenes/' . $scene, (int) $a['id']]);
+                $log->execute([$batch, (int) $a['id'], (string) $a['slug'], 'img', null, null]);
+                $imgs++;
+            }
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    if ($pauseAuto) {
+        // Pause de TOUTE la production automatique (veille, IA, traductions, faux forum).
+        $keys = ['veille_auto' => '0', 'ai_auto_enabled' => '0', 'ai_tr_auto' => '0', 'forum_auto' => '0'];
+        $prev = [];
+        foreach ($keys as $k => $v) { $prev[$k] = (string) get_setting($k, $k === 'forum_auto' ? '1' : '0'); set_setting($k, $v); }
+        set_setting('prune_auto_prev_' . $batch, json_encode($prev));
+    }
+    set_setting('prune_last_batch', $batch);
+    return ['batch' => $batch, 'dropped' => $dropped, 'kept' => count($plan['keep']), 'images' => $imgs];
 }

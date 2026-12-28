@@ -13,6 +13,7 @@ if (!$cat) {
 }
 $threads = get_threads((int) $cat['id']);
 $SEO_TITLE = $cat['name'] . ' — ' . (lang() === 'fr' ? 'Forum' : 'Forum') . ' ' . APP_NAME;
+$ROBOTS = 'noindex, follow'; // forum hors index Google (cf. Nettoyage SEO)
 $SEO_DESC  = $cat['description'] ?: $cat['name'];
 require ROOT_PATH . '/includes/header.php';
 ?>

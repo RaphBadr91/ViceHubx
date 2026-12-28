@@ -2,6 +2,7 @@
 require_once dirname(__DIR__) . '/config/config.php';
 $cats = get_forum_categories();
 $SEO_TITLE = (lang() === 'fr' ? 'Forum communautaire' : 'Community forum') . ' — ' . APP_NAME;
+$ROBOTS = 'noindex, follow'; // forum hors index Google (cf. Nettoyage SEO)
 $SEO_DESC  = lang() === 'fr'
     ? 'Forum GTA VI de ViceHub X : discussions, théories, leaks, guides et entraide entre fans de Vice City.'
     : 'ViceHub X GTA VI forum: discussions, theories, leaks, guides and community help.';
