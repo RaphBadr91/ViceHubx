@@ -183,10 +183,10 @@ function prune_ensure_tables(): void
 }
 
 /** IDs d'articles exclus de l'index (vide si la table n'existe pas encore). */
-function articles_noindex_ids(): array
+function articles_noindex_ids(bool $refresh = false): array
 {
     static $ids = null;
-    if ($ids !== null) { return $ids; }
+    if ($ids !== null && !$refresh) { return $ids; }
     $ids = [];
     try {
         foreach (db()->query('SELECT article_id FROM article_noindex')->fetchAll(PDO::FETCH_COLUMN) as $id) {
@@ -312,6 +312,7 @@ function prune_apply(array $plan): array
         $pdo->rollBack();
         throw $e;
     }
+    articles_noindex_ids(true); // la page affiche ensuite l'état réel
     set_setting('prune_last_batch', $batch);
     return ['batch' => $batch, 'merged' => $merged, 'thin' => $thin];
 }
@@ -350,6 +351,7 @@ function prune_undo(string $batch): int
         $pdo->rollBack();
         throw $e;
     }
+    articles_noindex_ids(true);
     // Réglages d'automatisation mis en pause par ce lot : on remet les valeurs d'avant.
     $prev = json_decode((string) get_setting('prune_auto_prev_' . $batch, ''), true);
     if (is_array($prev)) {
@@ -504,6 +506,7 @@ function prune_core_apply(array $plan, bool $pauseAuto = true, bool $stripImages
         foreach ($keys as $k => $v) { $prev[$k] = (string) get_setting($k, $k === 'forum_auto' ? '1' : '0'); set_setting($k, $v); }
         set_setting('prune_auto_prev_' . $batch, json_encode($prev));
     }
+    articles_noindex_ids(true); // la page affiche ensuite l'état réel
     set_setting('prune_last_batch', $batch);
     return ['batch' => $batch, 'dropped' => $dropped, 'kept' => count($plan['keep']), 'images' => $imgs];
 }
