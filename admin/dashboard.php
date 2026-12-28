@@ -7,6 +7,10 @@
  */
 $ADMIN_TITLE = 'ViceHub X — Tableau de bord';
 require __DIR__ . '/../includes/admin_header.php';
+// Mode noyau SEO : si le site n'a pas encore reçu de visite depuis le déploiement, on l'applique ici.
+if (is_file(ROOT_PATH . '/includes/ai.php')) { require_once ROOT_PATH . '/includes/ai.php'; }
+if (function_exists('prune_core_autorun')) { prune_core_autorun(); }
+$coreRes = json_decode((string) get_setting('prune_core_auto_result', ''), true);
 
 /** Exécute une requête scalaire sans jamais casser la page. */
 $q1 = static function (string $sql, array $p = []) {
@@ -179,6 +183,21 @@ $hello = $hour < 6 ? 'Bonne nuit' : ($hour < 18 ? 'Bonjour' : 'Bonsoir');
 </style>
 
 <div class="dsh">
+    <?php if (is_array($coreRes) && !empty($coreRes)): ?>
+        <section class="dsh-card" style="border-color:<?= isset($coreRes['error']) ? 'rgba(255,77,109,.45)' : 'rgba(57,255,170,.35)' ?>">
+            <?php if (isset($coreRes['error'])): ?>
+                <strong>⚠️ Mode noyau SEO non appliqué</strong>
+                <p class="muted" style="margin:.3rem 0 0;font-size:.88rem"><?= e((string) $coreRes['error']) ?>. Rien n'a été modifié. Tu peux le lancer à la main dans <a class="link-all" href="<?= e(url('admin/seo-cleanup.php')) ?>">Nettoyage SEO</a>.</p>
+            <?php else: ?>
+                <strong>✅ Mode noyau SEO appliqué automatiquement</strong> <span class="muted" style="font-size:.82rem">(<?= e((string) ($coreRes['at'] ?? '')) ?>)</span>
+                <p class="muted" style="margin:.3rem 0 0;font-size:.88rem">
+                    <?= (int) ($coreRes['kept'] ?? 0) ?> articles gardés dans Google · <?= (int) ($coreRes['dropped'] ?? 0) ?> retirés de l'index ·
+                    <?= (int) ($coreRes['images'] ?? 0) ?> images de concurrents remplacées · production automatique en pause.
+                    Annulable dans <a class="link-all" href="<?= e(url('admin/seo-cleanup.php')) ?>">Nettoyage SEO</a>.
+                </p>
+            <?php endif; ?>
+        </section>
+    <?php endif; ?>
     <!-- En-tête -->
     <section class="dsh-hero">
         <div>

@@ -2253,6 +2253,9 @@ function vhx_auto_heartbeat(): void
                 // ceci, les briefs restent bloqués en file si shell_exec ET le cron sont
                 // absents (hébergement mutualisé) → les articles semblent « perdus ». Le
                 // trafic du site suffit désormais à les générer (verrou anti-double + budget).
+                // Mode noyau SEO : appliqué une seule fois, automatiquement, après le déploiement
+                // (avant toute publication : il met aussi en pause la production automatique).
+                if (function_exists('prune_core_autorun')) { prune_core_autorun(); }
                 if (function_exists('ai_drain_queue')) { ai_drain_queue($budget); }
                 if (is_file(ROOT_PATH . '/includes/social.php')) { require_once ROOT_PATH . '/includes/social.php'; }
                 // Garde le jeton Meta en vie tout seul (ré-étend avant expiration).

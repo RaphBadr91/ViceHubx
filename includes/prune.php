@@ -507,3 +507,53 @@ function prune_core_apply(array $plan, bool $pauseAuto = true, bool $stripImages
     set_setting('prune_last_batch', $batch);
     return ['batch' => $batch, 'dropped' => $dropped, 'kept' => count($plan['keep']), 'images' => $imgs];
 }
+
+/**
+ * MODE NOYAU AUTOMATIQUE : appliqué UNE seule fois, tout seul, après le déploiement
+ * (déclenché par le battement de fond du site, ou à l'ouverture du tableau de bord).
+ * Utilise l'export Search Console intégré au dépôt (database/gsc-core-*.json) : aucune
+ * manipulation dans l'admin n'est nécessaire. Annulable ensuite dans Nettoyage SEO.
+ * @return array|null résultat, ou null si déjà fait / rien à faire
+ */
+function prune_core_autorun(): ?array
+{
+    $ver  = '2026-12-28';
+    $file = ROOT_PATH . '/database/gsc-core-' . $ver . '.json';
+    if (!is_file($file)) { return null; }
+    try {
+        if ((string) get_setting('prune_core_auto', '') === $ver) { return null; }
+        set_setting('prune_core_auto', $ver);              // posé AVANT : jamais deux exécutions
+    } catch (Throwable $e) {
+        return null;
+    }
+    try {
+        prune_ensure_tables();
+        $data = json_decode((string) file_get_contents($file), true);
+        $pages = is_array($data['pages'] ?? null) ? $data['pages'] : [];
+        if (count($pages) < 50) { throw new RuntimeException('données Search Console incomplètes'); }
+        $st = db()->prepare('INSERT INTO gsc_pages (slug, impressions, clicks, updated_at) VALUES (?, ?, ?, NOW())
+                             ON DUPLICATE KEY UPDATE impressions = GREATEST(impressions, VALUES(impressions)),
+                                                     clicks = GREATEST(clicks, VALUES(clicks)), updated_at = NOW()');
+        foreach ($pages as $slug => $v) { $st->execute([(string) $slug, (int) ($v[0] ?? 0), (int) ($v[1] ?? 0)]); }
+
+        $plan = prune_core_plan(10, []);
+        // Garde-fou : si presque rien ne correspond (base différente de l'export), on ne touche à rien.
+        if (count($plan['keep']) < 20) {
+            throw new RuntimeException('seulement ' . count($plan['keep']) . ' articles correspondent à l\'export : ménage non appliqué');
+        }
+        $res = prune_core_apply($plan, true, true);
+        set_setting('prune_core_auto_result', json_encode($res + ['at' => date('Y-m-d H:i')]));
+
+        // Bing / Yandex (IndexNow) : on signale les pages gardées pour un nouveau passage rapide.
+        if (function_exists('indexnow_ping')) {
+            $base = defined('BASE_URL') && BASE_URL !== '' ? rtrim(BASE_URL, '/') : 'https://vicehubx.com';
+            $urls = [$base . '/', $base . '/sitemap.xml'];
+            foreach (array_slice($plan['keep'], 0, 200) as $a) { $urls[] = $base . '/article/' . rawurlencode((string) $a['slug']); }
+            try { indexnow_ping($urls); } catch (Throwable $e) { /* sans effet sur le ménage */ }
+        }
+        return $res;
+    } catch (Throwable $e) {
+        set_setting('prune_core_auto_result', json_encode(['error' => $e->getMessage(), 'at' => date('Y-m-d H:i')]));
+        return null;
+    }
+}
